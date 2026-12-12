@@ -12,8 +12,8 @@ import (
 const diagnosticLineBytes = 4096
 
 type diagnosticReport struct {
-	limit     int
 	lines     []string
+	limit     int
 	truncated bool
 }
 

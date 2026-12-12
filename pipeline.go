@@ -40,14 +40,14 @@ func pipeline(mode string) ([]stage, error) {
 }
 
 type stageResult struct {
-	failed      bool
-	stats       testStats
-	diagnostics diagnosticReport
 	logPath     string
 	stderrPath  string
+	diagnostics diagnosticReport
+	stats       testStats
+	failed      bool
 }
 
-func (r stageResult) printFailure(w io.Writer, stage stage) error {
+func (r *stageResult) printFailure(w io.Writer, stage stage) error {
 	if _, err := fmt.Fprintf(w, "FAIL: %s  (%s)\n", stage.name, strings.Join(stage.args, " ")); err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (r stageResult) printFailure(w io.Writer, stage stage) error {
 	return r.printLogPaths(w)
 }
 
-func (r stageResult) printLogPaths(w io.Writer) error {
+func (r *stageResult) printLogPaths(w io.Writer) error {
 	if r.logPath != "" {
 		if _, err := fmt.Fprintln(w, "full log:", r.logPath); err != nil {
 			return err
@@ -110,19 +110,26 @@ func (s stage) run(ctx context.Context, dir string, maxLines int) (result stageR
 	result.failed = exitErr != nil
 	result.diagnostics.limit = maxLines
 
-	if s.testJSON {
-		if err := result.readTestLogs(log, stderrLog.file); err != nil {
-			return result, fmt.Errorf("read test logs: %w", err)
-		}
-	} else if result.failed {
-		if err := result.diagnostics.read(log); err != nil {
-			return result, fmt.Errorf("read log: %w", err)
-		}
+	if err := s.readDiagnostics(&result, log, stderrLog.file); err != nil {
+		return result, err
 	}
 	if result.failed && len(result.diagnostics.lines) == 0 && commandErr != nil {
 		result.diagnostics.add(commandErr.Error())
 	}
 	return result, nil
+}
+
+func (s stage) readDiagnostics(result *stageResult, stdout, stderr io.ReadSeeker) error {
+	if s.testJSON {
+		if err := result.readTestLogs(stdout, stderr); err != nil {
+			return fmt.Errorf("read test logs: %w", err)
+		}
+	} else if result.failed {
+		if err := result.diagnostics.read(stdout); err != nil {
+			return fmt.Errorf("read log: %w", err)
+		}
+	}
+	return nil
 }
 
 func createLog(dir, name string) (*os.File, error) {

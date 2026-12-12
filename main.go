@@ -88,18 +88,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		passed = append(passed, stage.name)
 	}
 
-	summary := fmt.Sprintf("%.1fs", time.Since(start).Seconds())
+	summary := formatSummary(time.Since(start), stats)
+	if _, err := fmt.Fprintf(stdout, "ok: %s (%s)\n", strings.Join(passed, " "), summary); err != nil {
+		_, _ = fmt.Fprintln(stderr, "gocheck: write summary:", err)
+		return exitInternal
+	}
+	return exitOK
+}
+
+func formatSummary(elapsed time.Duration, stats testStats) string {
+	summary := fmt.Sprintf("%.1fs", elapsed.Seconds())
 	if stats.passed > 0 || stats.skipped > 0 {
 		summary += fmt.Sprintf(", %d tests", stats.passed)
 		if stats.skipped > 0 {
 			summary += fmt.Sprintf(", %d skipped", stats.skipped)
 		}
 	}
-	if _, err := fmt.Fprintf(stdout, "ok: %s (%s)\n", strings.Join(passed, " "), summary); err != nil {
-		_, _ = fmt.Fprintln(stderr, "gocheck: write summary:", err)
-		return exitInternal
-	}
-	return exitOK
+	return summary
 }
 
 func createRunDir(parent string) (string, error) {

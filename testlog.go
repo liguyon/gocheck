@@ -60,27 +60,7 @@ func (r *stageResult) readTestLogs(stdout, stderr io.ReadSeeker) error {
 		builds:   make(map[string]bool),
 	}
 	if err := readEvents(stdout, func(event testEvent) bool {
-		switch event.Action {
-		case "pass":
-			if event.Test != "" {
-				r.stats.passed++
-			}
-		case "skip":
-			if event.Test != "" {
-				r.stats.skipped++
-			}
-		case "fail":
-			if event.Test != "" {
-				failures.tests[testTarget{event.Package, event.Test}] = false
-			} else {
-				failures.packages[event.Package] = event.FailedBuild
-				if event.FailedBuild != "" {
-					failures.builds[event.FailedBuild] = true
-				}
-			}
-		case "build-fail":
-			failures.builds[event.ImportPath] = true
-		}
+		failures.record(event, &r.stats)
 		return true
 	}); err != nil {
 		return err
@@ -93,6 +73,30 @@ func (r *stageResult) readTestLogs(stdout, stderr io.ReadSeeker) error {
 		return err
 	}
 	return failures.describe(stdout, &r.diagnostics)
+}
+
+func (f testFailures) record(event testEvent, stats *testStats) {
+	switch event.Action {
+	case "pass":
+		if event.Test != "" {
+			stats.passed++
+		}
+	case "skip":
+		if event.Test != "" {
+			stats.skipped++
+		}
+	case "fail":
+		if event.Test != "" {
+			f.tests[testTarget{event.Package, event.Test}] = false
+		} else {
+			f.packages[event.Package] = event.FailedBuild
+			if event.FailedBuild != "" {
+				f.builds[event.FailedBuild] = true
+			}
+		}
+	case "build-fail":
+		f.builds[event.ImportPath] = true
+	}
 }
 
 func (f testFailures) describe(log io.ReadSeeker, report *diagnosticReport) error {
@@ -114,26 +118,7 @@ func (f testFailures) describe(log io.ReadSeeker, report *diagnosticReport) erro
 
 	output := testDiagnosticOutput{report: report, seen: make(map[string]bool)}
 	if err := readEvents(log, func(event testEvent) bool {
-		switch event.Action {
-		case "":
-			output.write("", event.Output)
-		case "build-output":
-			if f.builds[event.ImportPath] {
-				output.write(buildHeading(event.ImportPath), event.Output)
-			}
-		case "output":
-			if event.OutputType == "frame" || (event.OutputType == "" && isTestFrame(event.Output)) {
-				break
-			}
-			if event.Test != "" {
-				key := testTarget{event.Package, event.Test}
-				if _, failed := f.tests[key]; failed {
-					output.write(testHeading(key), event.Output)
-				}
-			} else if _, failed := f.packages[event.Package]; failed {
-				output.write(packageHeading(event.Package), event.Output)
-			}
-		}
+		f.writeEvent(&output, event)
 		return !report.truncated
 	}); err != nil {
 		return err
@@ -143,6 +128,34 @@ func (f testFailures) describe(log io.ReadSeeker, report *diagnosticReport) erro
 		return nil
 	}
 
+	f.writeMissingHeadings(&output, pkgHasFailedTest)
+	return nil
+}
+
+func (f testFailures) writeEvent(output *testDiagnosticOutput, event testEvent) {
+	switch event.Action {
+	case "":
+		output.write("", event.Output)
+	case "build-output":
+		if f.builds[event.ImportPath] {
+			output.write(buildHeading(event.ImportPath), event.Output)
+		}
+	case "output":
+		if event.OutputType == "frame" || (event.OutputType == "" && isTestFrame(event.Output)) {
+			break
+		}
+		if event.Test != "" {
+			key := testTarget{event.Package, event.Test}
+			if _, failed := f.tests[key]; failed {
+				output.write(testHeading(key), event.Output)
+			}
+		} else if _, failed := f.packages[event.Package]; failed {
+			output.write(packageHeading(event.Package), event.Output)
+		}
+	}
+}
+
+func (f testFailures) writeMissingHeadings(output *testDiagnosticOutput, pkgHasFailedTest map[string]bool) {
 	var missing []string
 	for test, hasFailedDescendants := range f.tests {
 		if !hasFailedDescendants {
@@ -160,13 +173,12 @@ func (f testFailures) describe(log io.ReadSeeker, report *diagnosticReport) erro
 	slices.Sort(missing)
 	for _, heading := range missing {
 		if !output.seen[heading] {
-			report.add(heading)
+			output.report.add(heading)
 		}
-		if report.truncated {
+		if output.report.truncated {
 			break
 		}
 	}
-	return nil
 }
 
 func testHeading(test testTarget) string {
